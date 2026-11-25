@@ -90,6 +90,7 @@ export class ToolCallTree {
       callTime: started?.time ?? null,
       content: data.content,
       isError: data.isError,
+      ...data.meta === undefined ? {} : { meta: data.meta },
       subCalls: [],
     }
     this.childrenByParent.set(

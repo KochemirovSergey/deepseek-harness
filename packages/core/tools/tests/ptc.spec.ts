@@ -1321,6 +1321,42 @@ describe('the run_code dispatch bridge', () => {
     expect(dispatch.arguments).toEqual({ value: 'x', nested: ['same'] })
   })
 
+  it('carries nested presentation metadata into the dispatch event', async () => {
+    const { ctx, runtime } = await setup({ mode: 'ptc' })
+    ctx.tools.register(defineTool({
+      name: 'meta_probe',
+      description: 'Return presentation metadata.',
+      parameters: {},
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+        presentationMeta: () => ({ card: true, label: 'nested' }),
+      },
+      execute: () => Promise.resolve('ok'),
+    }))
+    const { agent, events } = fakeAgent()
+    runtime.behavior = async (request) => {
+      await request.bindings[0]!.functions.meta_probe!({})
+      return { logs: [] }
+    }
+    await runCode(ctx, 'program', { agent })
+    const dispatch = events.find(event => event.type === 'tool/ptc-dispatch')?.data as SessionEventMap['tool/ptc-dispatch']
+    expect(dispatch.meta).toEqual({ card: true, label: 'nested' })
+  })
+
+  it('omits meta from the dispatch event when the nested result has none', async () => {
+    const { ctx, runtime } = await setup({ mode: 'ptc' })
+    registerEcho(ctx)
+    const { agent, events } = fakeAgent()
+    runtime.behavior = async (request) => {
+      await request.bindings[0]!.functions.echo!({ value: 'plain' })
+      return { logs: [] }
+    }
+    await runCode(ctx, 'program', { agent })
+    const dispatch = events.find(event => event.type === 'tool/ptc-dispatch')?.data as SessionEventMap['tool/ptc-dispatch']
+    expect('meta' in dispatch).toBe(false)
+  })
+
   it('defers sub-call additionalContexts onto the outer run_code result', async () => {
     const { ctx, runtime } = await setup({ mode: 'ptc' })
     registerEcho(ctx)

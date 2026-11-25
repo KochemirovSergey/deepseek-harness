@@ -65,6 +65,29 @@ describe('ToolCallTree', () => {
     }])
   })
 
+  it('carries nested dispatch meta onto the settled child', () => {
+    const tree = new ToolCallTree()
+    tree.apply(start(0, 'root', 'sub'))
+    tree.apply(at(1, 'tool/ptc-dispatch', {
+      parentCallId: 'root', subCallId: 'sub', name: 'probe', arguments: {},
+      isError: false, content: [], meta: { jsonRender: { title: 'nested' } },
+    }))
+
+    expect(tree.projectRunningCalls([root('root')])).toMatchObject([{
+      callId: 'root',
+      subCalls: [{ callId: 'sub', meta: { jsonRender: { title: 'nested' } } }],
+    }])
+  })
+
+  it('keeps the settled shape without a meta field when the event has none', () => {
+    const tree = new ToolCallTree()
+    tree.apply(start(0, 'root', 'sub'))
+    tree.apply(settle(1, 'root', 'sub'))
+
+    const projected = tree.projectRunningCalls([root('root')])[0]!
+    expect('meta' in projected.subCalls[0]!).toBe(false)
+  })
+
   it('rejects an edge beyond the recursive depth safety limit', () => {
     const tree = new ToolCallTree()
     for (let depth = 1; depth < MAX_TOOL_CALL_TREE_DEPTH; depth++) {

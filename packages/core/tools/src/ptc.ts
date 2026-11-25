@@ -594,6 +594,7 @@ export function createRunCodeTool(registry: ToolRuntime, options: RunCodeBridgeO
                 arguments: normalized.logged,
                 isError: result.isError,
                 ...result.error?.info === undefined ? {} : { error: result.error.info },
+                ...result.meta === undefined ? {} : { meta: result.meta },
                 content: logged,
               })
             })().finally(() => { logWork.delete(task) })
