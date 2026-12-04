@@ -46,8 +46,11 @@ export type { SystemPromptState, SystemPromptInspector } from './contract/system
 export type { ConversationStoreState, ConversationViewRequest, ViewTab } from './contract/views.ts'
 
 export { InputDecorations } from './input/decorations-service.ts'
-export type { InputDecorationProvider, InputDecorationRange, InputDecorationSnapshot } from './contract/input-decorations.ts'
-export type { InputDecorationsContract } from './contract/input-decorations.ts'
+export { INPUT_GHOST_LIMITS } from './contract/input-decorations.ts'
+export type {
+  InputDecorationAnswer, InputDecorationProvider, InputDecorationRange, InputDecorationSnapshot,
+  InputDecorationsContract, InputGhostInsertion,
+} from './contract/input-decorations.ts'
 export { InputKeys } from './input/keys-service.ts'
 export type { InputKeyCode, InputKeyConsumer, InputKeyGesture, InputKeysContract, InputKeyVerdict } from './contract/input-keys.ts'
 

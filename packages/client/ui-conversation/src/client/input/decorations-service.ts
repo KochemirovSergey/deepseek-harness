@@ -1,8 +1,8 @@
 /**
  * InputDecorations (`ctx.inputDecorations`): the root registry of composer
- * draft-range providers. Registration is the whole public face; the live roster
- * and its change notification stay package-internal because the composer
- * runtimes subscribe to them directly.
+ * draft-range and ghost providers. Registration is the whole public face; the
+ * live roster and its change notification stay package-internal because the
+ * composer runtimes subscribe to them directly.
  */
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
@@ -46,7 +46,7 @@ export class InputDecorations extends Service implements InputDecorationsContrac
   /**
    * Register one decoration provider. Runtimes repaint on the roster change, so
    * a provider mounted after the composer still decorates the live draft.
-   * @param provider - range source consulted on every draft snapshot.
+   * @param provider - range and ghost source consulted on every draft snapshot.
    * @returns the disposer (idempotent; callers wrap registration in ctx.effect).
    */
   register(provider: InputDecorationProvider): () => void {

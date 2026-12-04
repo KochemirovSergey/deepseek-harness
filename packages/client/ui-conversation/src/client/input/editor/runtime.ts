@@ -13,11 +13,12 @@ import type { Occurrence, ReferenceInsert } from '../../contract/draft-editor.ts
 import { registerReferenceActivation } from './reference-activation.ts'
 import { ReferenceChipNode, $createReferenceChipNode } from './chip-node.tsx'
 import { refreshClaimDecoration, registerClaimDecoration } from './claim-decor.ts'
-import type { InputDecorationRange } from '../../contract/input-decorations.ts'
+import type { InputDecorationAnswer, InputDecorationRange, InputGhostInsertion } from '../../contract/input-decorations.ts'
 import type { InputDecorationRegistry } from '../decorations-service.ts'
 import {
-  inputDecorationKey, InputDecorationTextNode, normalizeInputDecorationRanges, refreshInputDecorations,
-  registerInputDecorations,
+  applyInputGhosts, inputDecorationKey, inputGhostsKey, InputDecorationTextNode, InputGhostNode,
+  normalizeInputDecorationRanges, normalizeInputGhosts, refreshInputDecorations, registerInputDecorations,
+  $removeInputGhosts,
 } from './decorations.ts'
 import { registerTextRefDecoration, rescanTextRefs, TextRefNode } from './text-ref.ts'
 import type { EditorProjection } from './projection.ts'
@@ -69,10 +70,20 @@ export class DraftEditorRuntime {
    */
   private readonly decorations: {
     ranges: readonly InputDecorationRange[]
+    ghosts: readonly InputGhostInsertion[]
     key: string
+    ghostKey: string
     snapshotKey: string
     selectionKey: string
-  } = { ranges: [], key: '', snapshotKey: '', selectionKey: '' }
+  } = { ranges: [], ghosts: [], key: '', ghostKey: '', snapshotKey: '', selectionKey: '' }
+  /** True while the root reports an IME composition: ghost repaints wait for its end. */
+  private composing = false
+  private readonly onCompositionStart = (): void => { this.composing = true }
+  private readonly onCompositionEnd = (): void => {
+    this.composing = false
+    // Let the composition commit land, then repaint the pending plan.
+    this.editor.update(() => {}, { onUpdate: () => { this.syncDecorations(true) } })
+  }
   /** Set by the register disposer: no decoration work outlives the registration. */
   private closed = false
 
@@ -80,7 +91,7 @@ export class DraftEditorRuntime {
   constructor(private readonly deps: DraftEditorRuntimeDeps) {
     this.editor = createEditor({
       namespace: 'dsh-composer',
-      nodes: [ReferenceChipNode, TextRefNode, InputDecorationTextNode],
+      nodes: [ReferenceChipNode, TextRefNode, InputDecorationTextNode, InputGhostNode],
       onError: (error) => { throw error },
     })
   }
@@ -117,12 +128,27 @@ export class DraftEditorRuntime {
       registerClaimDecoration(this.editor, () => this.deps.activeClaimToken()),
       registerTextRefDecoration(this.editor, () => this.deps.lexicon(), () => this.deps.activeClaimToken()),
       registerInputDecorations(this.editor, () => this.decorations.ranges),
+      this.editor.registerRootListener((root, prevRoot) => {
+        if (prevRoot !== null) {
+          prevRoot.removeEventListener('compositionstart', this.onCompositionStart)
+          prevRoot.removeEventListener('compositionend', this.onCompositionEnd)
+        }
+        if (root !== null) {
+          root.addEventListener('compositionstart', this.onCompositionStart)
+          root.addEventListener('compositionend', this.onCompositionEnd)
+        }
+      }),
       () => { this.lexiconOff?.() },
     )
     return () => {
       this.closed = true
       this.decorationsOff?.()
       this.decorationsOff = undefined
+      try {
+        this.editor.update(() => { $removeInputGhosts() }, { tag: HISTORY_MERGE_TAG })
+      } catch {
+        // The editor may already be mid-teardown; the root detach below still drops the DOM.
+      }
       unregister()
       this.editor.setRootElement(null)
     }
@@ -198,6 +224,9 @@ export class DraftEditorRuntime {
    */
   private syncDecorations(force = false): void {
     if (this.closed) return
+    // An IME owns the document while composing: repainting ghost nodes there
+    // would split or replace leaves under the composition.
+    if (this.composing || this.editor.isComposing()) return
     this.ensureDecorationsSubscription()
     const selection = this.projected.selection
     const selectionKey = selection === null ? '' : `${selection.start}:${selection.end}`
@@ -206,12 +235,16 @@ export class DraftEditorRuntime {
     if (force || snapshotKey !== state.snapshotKey) {
       state.snapshotKey = snapshotKey
       state.selectionKey = selectionKey
-      this.applyDecorations(this.collectDecorations(), true)
+      const plan = this.collectDecorations()
+      this.applyDecorations(plan.ranges, plan.ghosts, true)
       return
     }
     if (selectionKey !== state.selectionKey) {
       state.selectionKey = selectionKey
-      if (state.ranges.length > 0) this.applyDecorations([], false)
+      if (state.ranges.length > 0) {
+        // Ghosts survive selection moves: only the snapshot-tied ranges drop.
+        this.applyDecorations([], state.ghosts, false)
+      }
     }
   }
 
@@ -232,22 +265,37 @@ export class DraftEditorRuntime {
    * providers and the editor keep working.
    * @returns the applicable ranges in draft order.
    */
-  private collectDecorations(): readonly InputDecorationRange[] {
+  private collectDecorations(): {
+    readonly ranges: readonly InputDecorationRange[]
+    readonly ghosts: readonly InputGhostInsertion[]
+  } {
     const registry = this.deps.inputDecorations?.()
-    if (registry === undefined) return []
+    if (registry === undefined) return { ranges: [], ghosts: [] }
     const snapshot = {
       detectText: this.projected.detectText,
       draftRev: this.deps.draftRev?.() ?? 0,
     }
-    const collected: InputDecorationRange[] = []
+    const ranges: InputDecorationRange[] = []
+    const ghosts: InputGhostInsertion[] = []
     for (const provider of registry.providers()) {
       try {
-        collected.push(...provider(snapshot))
+        const answer = provider(snapshot)
+        if (Array.isArray(answer)) {
+          ranges.push(...answer)
+        } else if (answer !== null && typeof answer === 'object') {
+          // Array.isArray does not narrow a readonly array out of the else branch.
+          const extended = answer as InputDecorationAnswer
+          if (Array.isArray(extended.ranges)) ranges.push(...extended.ranges)
+          if (Array.isArray(extended.ghosts)) ghosts.push(...extended.ghosts)
+        }
       } catch (error) {
         console.error('[ui-conversation] input decoration provider failed:', error)
       }
     }
-    return normalizeInputDecorationRanges(collected, snapshot.detectText.length)
+    return {
+      ranges: normalizeInputDecorationRanges(ranges, snapshot.detectText.length),
+      ghosts: normalizeInputGhosts(ghosts, snapshot.detectText.length),
+    }
   }
 
   /**
@@ -258,15 +306,34 @@ export class DraftEditorRuntime {
    * @param force - repaint even when the plan key is unchanged (the text nodes
    * may have been rebuilt under the same plan).
    */
-  private applyDecorations(ranges: readonly InputDecorationRange[], force: boolean): void {
+  private applyDecorations(
+    ranges: readonly InputDecorationRange[],
+    ghosts: readonly InputGhostInsertion[],
+    force: boolean,
+  ): void {
     if (this.closed) return
-    const key = inputDecorationKey(ranges)
-    const hadMarkup = this.decorations.ranges.length > 0
-    if (!force && key === this.decorations.key) return
-    if (ranges.length === 0 && !hadMarkup) return
-    this.decorations.ranges = ranges
-    this.decorations.key = key
-    refreshInputDecorations(this.editor)
+    const rangeKey = inputDecorationKey(ranges)
+    const ghostKey = inputGhostsKey(ghosts)
+    const rangesChanged = force || rangeKey !== this.decorations.key
+    const ghostsChanged = force || ghostKey !== this.decorations.ghostKey
+    if (!rangesChanged && !ghostsChanged) return
+    const hadRanges = this.decorations.ranges.length > 0
+    const hadGhosts = this.decorations.ghosts.length > 0
+    const nextRanges = rangesChanged ? ranges : this.decorations.ranges
+    const nextGhosts = ghostsChanged ? ghosts : this.decorations.ghosts
+    // Nothing to clear and nothing painted: skip the commit even on a forced
+    // roster replay, so an editor without providers behaves exactly as before.
+    if (nextRanges.length === 0 && nextGhosts.length === 0 && !hadRanges && !hadGhosts) return
+    if (rangesChanged) {
+      this.decorations.ranges = nextRanges
+      this.decorations.key = rangeKey
+    }
+    if (ghostsChanged) {
+      this.decorations.ghosts = nextGhosts
+      this.decorations.ghostKey = ghostKey
+    }
+    if (ghostsChanged) applyInputGhosts(this.editor, nextGhosts)
+    if (rangesChanged) refreshInputDecorations(this.editor)
   }
 
   /**
