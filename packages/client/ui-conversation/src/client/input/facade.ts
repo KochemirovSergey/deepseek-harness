@@ -140,6 +140,7 @@ export class SessionInputShell implements SessionInput {
       return this.draftEditor.insertAsyncText(span, text)
     },
     setDraft: (text) => { this.setDraft(text) },
+    replaceDraft: (text) => this.replaceDraft(text),
     addAttachments: ids => this.addAttachments(ids),
     removeAttachment: (id) => { this.removeAttachment(id) },
     pruneAttachments: (ids) => { this.pruneAttachments(ids) },
@@ -244,6 +245,16 @@ export class SessionInputShell implements SessionInput {
    */
   setDraft(text: string): void {
     this.draftEditor.setDraft(text)
+  }
+
+  /**
+   * Programmatic replacement, undoable with one Ctrl+Z: replaces the whole
+   * draft as its own history step (the seed path setDraft merges instead).
+   * @param text - the full next draft.
+   * @returns true when the draft changed; false when it already equals text.
+   */
+  replaceDraft(text: string): boolean {
+    return this.draftEditor.replaceDraft(text)
   }
 
   /** Append ordered attachment ids unless an admission transaction is locked. */

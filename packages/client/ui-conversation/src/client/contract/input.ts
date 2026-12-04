@@ -176,6 +176,13 @@ export interface InputTarget {
 export interface SessionInput extends InputTarget {
   /** Replace the whole draft (persisted-draft seed and programmatic writes). */
   setDraft(text: string): void
+  /**
+   * Programmatic replacement, undoable with one Ctrl+Z: replaces the whole
+   * draft as its OWN history step (unlike the merged seed via setDraft).
+   * @param text - the full next draft.
+   * @returns true when the draft changed; false when it already equals text.
+   */
+  replaceDraft(text: string): boolean
   /** Append ordered browser-owned attachment ids; busy admission phases refuse. */
   addAttachments(ids: readonly DraftAttachmentId[]): boolean
   /** Remove one browser-owned attachment id; busy admission phases refuse. @returns whether the id was removed. */
@@ -231,6 +238,13 @@ export interface InputActions {
   insertText(text: string, span: TokenSpan): boolean
   /** Replace the whole draft (persisted-draft seed and programmatic writes). */
   setDraft(text: string): void
+  /**
+   * Программная замена черновика, отменяемая одним Ctrl+Z: создаёт отдельный
+   * шаг истории (в отличие от seed через setDraft, который сливается).
+   * @param text - новый текст целиком.
+   * @returns true, если текст изменился; false, если он уже такой.
+   */
+  replaceDraft?(text: string): boolean
   /** Append ordered browser-owned attachment ids; busy admission phases refuse. */
   addAttachments(ids: readonly DraftAttachmentId[]): boolean
   /** Remove one browser-owned attachment id; busy admission phases refuse. */

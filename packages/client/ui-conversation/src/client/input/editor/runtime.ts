@@ -345,16 +345,38 @@ export class DraftEditorRuntime {
   setDraft(text: string): void {
     const clean = text.replace(REFERENCE_PLACEHOLDER_RE, '')
     if (clean === this.projection.clipboardText) return
-    this.editor.update(() => {
-      const root = $getRoot()
-      root.clear()
-      for (const line of clean.split('\n')) {
-        const paragraph = $createParagraphNode()
-        if (line !== '') paragraph.append($createTextNode(line))
-        root.append(paragraph)
-      }
-      root.selectEnd()
-    }, { discrete: true, tag: HISTORY_MERGE_TAG })
+    this.editor.update(() => { this.$writeDraft(clean) }, { discrete: true, tag: HISTORY_MERGE_TAG })
+  }
+
+  /**
+   * Programmatic replacement, undoable with one Ctrl+Z: the whole draft is
+   * replaced as its OWN history step, unlike the merged seed via setDraft.
+   * No HISTORY_MERGE_TAG here on purpose — one update becomes one undo entry.
+   * @param text - the full next draft.
+   * @returns true when the draft changed; false when it already equals text.
+   */
+  replaceDraft(text: string): boolean {
+    const clean = text.replace(REFERENCE_PLACEHOLDER_RE, '')
+    if (clean === this.projection.clipboardText) return false
+    this.editor.update(() => { this.$writeDraft(clean) }, { discrete: true })
+    return true
+  }
+
+  /**
+   * Replace the document with the given plain text (placeholder-sanitized,
+   * newlines split into paragraphs, caret at the end). Must run inside an
+   * editor update; the caller owns the history tag choice.
+   * @param clean - sanitized text.
+   */
+  private $writeDraft(clean: string): void {
+    const root = $getRoot()
+    root.clear()
+    for (const line of clean.split('\n')) {
+      const paragraph = $createParagraphNode()
+      if (line !== '') paragraph.append($createTextNode(line))
+      root.append(paragraph)
+    }
+    root.selectEnd()
   }
 
   /**
