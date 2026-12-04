@@ -1,6 +1,7 @@
 /** Editor-facing ranges, reference projections, and the composer keyboard interface. */
 import type { LexicalEditor } from 'lexical'
 import type { InputState } from './input.ts'
+import type { InputKeyGesture, InputKeyVerdict } from './input-keys.ts'
 import type { InputSubmitMode } from './composer-submission.ts'
 
 /** Pick-time draft span guarded by the input revision. */
@@ -57,6 +58,13 @@ export interface ComposerKeyboard {
   caretSpan(): EditSelection
   /** Keyboard arbitration while the menu is open ('pass' when no pipeline). */
   arbitrate(key: ArbitrateKey, composing: boolean): ArbitrateOutcome
+  /**
+   * Plugin key chain for one composer gesture ('pass' without a registry, a
+   * consumer, a pending business interaction, or a disposed shell).
+   * @param gesture - key code and modifiers (never text).
+   * @returns 'consumed' when a plugin owns the key.
+   */
+  inputKey(gesture: InputKeyGesture): InputKeyVerdict
   /** Space adjudication; true = the input applied a claim — caller preventDefaults. */
   space(): boolean
   /** Dismiss the popupSelect shell (any interaction outside the box). */

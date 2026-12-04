@@ -266,6 +266,13 @@ export interface InputState {
   readonly occurrences: readonly Occurrence[]
   /** Messages still waiting for their own turn. */
   readonly queue: InboxState['next-turn']
+  /**
+   * Detect-coordinate range selection (ordered), republished only when it
+   * changes. Null while there is no range selection in the editor.
+   */
+  readonly selection?: { readonly start: number; readonly end: number; readonly draftRev: number } | null
+  /** Detect-coordinate collapsed caret; null while the selection is ranged or absent. */
+  readonly caret?: number | null
 }
 
 /**

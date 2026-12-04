@@ -13,6 +13,12 @@ import type { Occurrence, ReferenceInsert } from '../../contract/draft-editor.ts
 import { registerReferenceActivation } from './reference-activation.ts'
 import { ReferenceChipNode, $createReferenceChipNode } from './chip-node.tsx'
 import { refreshClaimDecoration, registerClaimDecoration } from './claim-decor.ts'
+import type { InputDecorationRange } from '../../contract/input-decorations.ts'
+import type { InputDecorationRegistry } from '../decorations-service.ts'
+import {
+  inputDecorationKey, InputDecorationTextNode, normalizeInputDecorationRanges, refreshInputDecorations,
+  registerInputDecorations,
+} from './decorations.ts'
 import { registerTextRefDecoration, rescanTextRefs, TextRefNode } from './text-ref.ts'
 import type { EditorProjection } from './projection.ts'
 import { $composerLayout, $projectComposer, detectOffsetOfClipboardOffset } from './projection.ts'
@@ -28,6 +34,10 @@ interface DraftEditorRuntimeDeps {
   readonly activeClaimToken: () => string | null
   readonly lexicon: () => Lexicon
   readonly resolveLexicon: () => ObservableSnapshot<Lexicon> | undefined
+  /** Current draft revision (content generation); decoration providers see it. */
+  readonly draftRev?: () => number
+  /** Live input-decoration registry; undefined while no decoration plugin is mounted. */
+  readonly inputDecorations?: () => InputDecorationRegistry | undefined
 }
 
 /**
@@ -51,12 +61,26 @@ export class DraftEditorRuntime {
   private occurrenceSeq = 0
   /** Live lexicon subscription disposer; undefined until the controller resolves. */
   private lexiconOff: (() => void) | undefined
+  /** Live decoration roster subscription disposer; undefined until the registry resolves. */
+  private decorationsOff: (() => void) | undefined
+  /**
+   * Decoration plan: the ranges the transforms read plus the snapshot and
+   * selection they were answered for. Markup is valid only for that snapshot.
+   */
+  private readonly decorations: {
+    ranges: readonly InputDecorationRange[]
+    key: string
+    snapshotKey: string
+    selectionKey: string
+  } = { ranges: [], key: '', snapshotKey: '', selectionKey: '' }
+  /** Set by the register disposer: no decoration work outlives the registration. */
+  private closed = false
 
   /** @param deps - model callbacks used by editor listeners and transforms. */
   constructor(private readonly deps: DraftEditorRuntimeDeps) {
     this.editor = createEditor({
       namespace: 'dsh-composer',
-      nodes: [ReferenceChipNode, TextRefNode],
+      nodes: [ReferenceChipNode, TextRefNode, InputDecorationTextNode],
       onError: (error) => { throw error },
     })
   }
@@ -86,12 +110,19 @@ export class DraftEditorRuntime {
       registerReferenceActivation(this.editor, (source, reference) =>
         this.deps.openReference(source, reference)),
       registerHistory(this.editor, createEmptyHistoryState(), HISTORY_MERGE_DELAY_MS),
-      this.editor.registerUpdateListener(() => { this.deps.onUpdate() }),
+      this.editor.registerUpdateListener(() => {
+        this.deps.onUpdate()
+        this.syncDecorations()
+      }),
       registerClaimDecoration(this.editor, () => this.deps.activeClaimToken()),
       registerTextRefDecoration(this.editor, () => this.deps.lexicon(), () => this.deps.activeClaimToken()),
+      registerInputDecorations(this.editor, () => this.decorations.ranges),
       () => { this.lexiconOff?.() },
     )
     return () => {
+      this.closed = true
+      this.decorationsOff?.()
+      this.decorationsOff = undefined
       unregister()
       this.editor.setRootElement(null)
     }
@@ -153,6 +184,89 @@ export class DraftEditorRuntime {
     this.occurrenceSeq += 1
     this.occurrenceIds.set(key, this.occurrenceSeq)
     return this.occurrenceSeq
+  }
+
+  // ---- input decorations ----
+
+  /**
+   * Reconcile the decoration plan with the draft snapshot. Runs after every
+   * commit: a content or revision change re-asks the registered providers;
+   * a selection-only change drops the markup, because a range list is valid
+   * only for the snapshot (text, revision, selection) it was answered for.
+   * @param force - re-ask and repaint even when the snapshot is unchanged
+   * (roster change, provider registration).
+   */
+  private syncDecorations(force = false): void {
+    if (this.closed) return
+    this.ensureDecorationsSubscription()
+    const selection = this.projected.selection
+    const selectionKey = selection === null ? '' : `${selection.start}:${selection.end}`
+    const snapshotKey = `${this.deps.draftRev?.() ?? 0}\u0000${this.projected.detectText}`
+    const state = this.decorations
+    if (force || snapshotKey !== state.snapshotKey) {
+      state.snapshotKey = snapshotKey
+      state.selectionKey = selectionKey
+      this.applyDecorations(this.collectDecorations(), true)
+      return
+    }
+    if (selectionKey !== state.selectionKey) {
+      state.selectionKey = selectionKey
+      if (state.ranges.length > 0) this.applyDecorations([], false)
+    }
+  }
+
+  /**
+   * Subscribe the decoration plan to the registry's roster once it resolves
+   * (a plugin may mount after this editor).
+   */
+  private ensureDecorationsSubscription(): void {
+    if (this.decorationsOff !== undefined) return
+    const registry = this.deps.inputDecorations?.()
+    if (registry === undefined) return
+    this.decorationsOff = registry.observe(() => { this.syncDecorations(true) })
+  }
+
+  /**
+   * Ask every registered provider about the current draft and normalize the
+   * answers into one plan. Provider failures are contained: the remaining
+   * providers and the editor keep working.
+   * @returns the applicable ranges in draft order.
+   */
+  private collectDecorations(): readonly InputDecorationRange[] {
+    const registry = this.deps.inputDecorations?.()
+    if (registry === undefined) return []
+    const snapshot = {
+      detectText: this.projected.detectText,
+      draftRev: this.deps.draftRev?.() ?? 0,
+    }
+    const collected: InputDecorationRange[] = []
+    for (const provider of registry.providers()) {
+      try {
+        collected.push(...provider(snapshot))
+      } catch (error) {
+        console.error('[ui-conversation] input decoration provider failed:', error)
+      }
+    }
+    return normalizeInputDecorationRanges(collected, snapshot.detectText.length)
+  }
+
+  /**
+   * Publish one plan to the range transforms. An unchanged plan (and an empty
+   * plan over undecorated text) costs no editor update, so an editor without
+   * providers behaves exactly as before.
+   * @param ranges - normalized plan.
+   * @param force - repaint even when the plan key is unchanged (the text nodes
+   * may have been rebuilt under the same plan).
+   */
+  private applyDecorations(ranges: readonly InputDecorationRange[], force: boolean): void {
+    if (this.closed) return
+    const key = inputDecorationKey(ranges)
+    const hadMarkup = this.decorations.ranges.length > 0
+    if (!force && key === this.decorations.key) return
+    if (ranges.length === 0 && !hadMarkup) return
+    this.decorations.ranges = ranges
+    this.decorations.key = key
+    refreshInputDecorations(this.editor)
   }
 
   /**

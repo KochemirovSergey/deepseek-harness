@@ -16,6 +16,7 @@ import type {
   ISessions, SessionBinding, SessionFace,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -27,6 +28,8 @@ import type { ComposerKeyboard } from '../contract/draft-editor.ts'
 import type { InputSubmitMode } from '../contract/composer-submission.ts'
 import type { PopupDismissFace } from './facade.ts'
 import { SessionInputShell } from './facade.ts'
+import type { InputDecorationRegistry } from './decorations-service.ts'
+import type { InputKeysRegistry } from './keys-service.ts'
 import { reportMessageSubmission } from './submission-analytics.ts'
 
 /** Structural command face for per-session popup resolution. */
@@ -113,6 +116,12 @@ export class InputHub implements SessionInputResolver {
       },
       messageSubmitted: (submission) => { reportMessageSubmission(this.rootCtx, submission) },
       inputTriggers: () => this.controller(actx),
+      inputDecorations: () => this.rootCtx.get('inputDecorations') as InputDecorationRegistry | undefined,
+      inputKeys: () => this.rootCtx.get('inputKeys') as InputKeysRegistry | undefined,
+      // A business interaction awaiting the user (approval, question, plan
+      // review) owns the keyboard: the plugin chain is not polled meanwhile.
+      pendingInteraction: () => this.rootCtx.get('uiSession')?.sessionStatus.getSnapshot()
+        .get(binding.sessionId)?.pendingInteraction !== undefined,
       popup: () => this.popup(actx),
       inbox: session.projections.faceOf('inbox') as ObservableSnapshot<InboxState | undefined>,
       defaultSink: (text, attachmentIds, mode, signal) => this.sink(session, text, attachmentIds, mode, signal),

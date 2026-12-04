@@ -27,6 +27,8 @@ import { relativizeToCwd, workspaceTitleOf } from '@deepseek-ai/dsh-util-workspa
 import { ConversationController, UnsupportedImageMediaTypeError, isImageMediaType } from './service.ts'
 import type { IConversation } from './service.ts'
 import { ComposerBlockRegistry } from './input/blocks.ts'
+import { InputDecorations } from './input/decorations-service.ts'
+import { InputKeys } from './input/keys-service.ts'
 import type { ComposerBlock } from './contract/composer-blocks.ts'
 import { InputHub } from './input/hub.ts'
 import { ComposerSubmissionPolicy } from './input/submission-policy.ts'
@@ -268,6 +270,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }, 'ui-conversation: fixed stop reference')
   })
 
+  // The decoration and key-chain seats are published before any Session shell
+  // exists; without a registered provider/consumer they do nothing at all.
+  ctx.plugin(InputDecorations)
+  ctx.plugin(InputKeys)
   const inputHub = new InputHub(ctx, t)
   const composerBlocks = new ComposerBlockRegistry()
 

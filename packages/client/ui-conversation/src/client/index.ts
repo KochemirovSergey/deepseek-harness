@@ -45,6 +45,12 @@ export { inspectRequestPrompt } from './contract/request-inspection.ts'
 export type { SystemPromptState, SystemPromptInspector } from './contract/system-prompt.ts'
 export type { ConversationStoreState, ConversationViewRequest, ViewTab } from './contract/views.ts'
 
+export { InputDecorations } from './input/decorations-service.ts'
+export type { InputDecorationProvider, InputDecorationRange, InputDecorationSnapshot } from './contract/input-decorations.ts'
+export type { InputDecorationsContract } from './contract/input-decorations.ts'
+export { InputKeys } from './input/keys-service.ts'
+export type { InputKeyCode, InputKeyConsumer, InputKeyGesture, InputKeysContract, InputKeyVerdict } from './contract/input-keys.ts'
+
 export { ConversationNodeAssembler } from './conversation/assembler.ts'
 export type {
   ConversationEventDefinitions, ConversationGroupDefinitions, ConversationViewDefinitions,
@@ -84,5 +90,9 @@ declare module '@deepseek-ai/cordis' {
     conversation: import('./service.ts').IConversation
     /** Target-neutral Conversation registries and per-Session assembly. */
     uiConversation: import('./conversation/assembly.ts').UiConversation
+    /** Composer draft-range provider registry (the decoration seat). */
+    inputDecorations: import('./contract/input-decorations.ts').InputDecorationsContract
+    /** Composer plugin key chain (the gesture seat). */
+    inputKeys: import('./contract/input-keys.ts').InputKeysContract
   }
 }

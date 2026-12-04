@@ -22,8 +22,11 @@ import type {
 import type {
   ArbitrateKey, ArbitrateOutcome, ComposerKeyboard, Occurrence, ReferenceInsert, TokenSpan,
 } from '../contract/draft-editor.ts'
+import type { InputKeyGesture, InputKeyVerdict } from '../contract/input-keys.ts'
+import type { InputKeysRegistry } from './keys-service.ts'
 import type { InputSubmitMode, MessageSubmission, MessageSubmissionState } from '../contract/composer-submission.ts'
 import { SubmitMachine } from './machine.ts'
+import type { InputDecorationRegistry } from './decorations-service.ts'
 import { DraftEditorRuntime } from './editor/runtime.ts'
 import type { EditorProjection } from './editor/projection.ts'
 
@@ -47,6 +50,15 @@ export interface SessionInputDeps {
   messageSubmitted?: (submission: MessageSubmission) => void
   /** Enter adjudication face resolver; absent/undefined answer = every '/' line falls to the default sink. */
   inputTriggers?: (() => InputTriggerController | undefined) | undefined
+  /** Live input-decoration registry resolver; absent/undefined = the editor keeps its plain rendering. */
+  inputDecorations?: (() => InputDecorationRegistry | undefined) | undefined
+  /** Live composer key-consumer registry resolver; absent/undefined = no plugin chain. */
+  inputKeys?: (() => InputKeysRegistry | undefined) | undefined
+  /**
+   * Whether a business interaction currently awaits the user in this Session
+   * (approval, question, plan review). Such an interaction owns the keyboard.
+   */
+  pendingInteraction?: (() => boolean) | undefined
   /** PopupSelect shell face resolver (dismissal on submit lock / escape). */
   popup?: (() => PopupDismissFace | undefined) | undefined
   /** Agent Inbox projection; its next-turn list is overlaid onto InputState.queue. */
@@ -140,6 +152,8 @@ export class SessionInputShell implements SessionInput {
     return this.draftEditor.projection
   }
   private rev = 0
+  /** Last published selection key, so caret-only commits publish once per change. */
+  private lastSelectionKey = ''
   private readonly unregister: () => void
   private noticeSeq = 0
   private lastMirroredDraft = ''
@@ -173,6 +187,8 @@ export class SessionInputShell implements SessionInput {
       activeClaimToken: () => this.activeClaimToken(),
       lexicon: () => this.lexicon.getSnapshot(),
       resolveLexicon: () => this.deps.inputTriggers?.()?.lexicon,
+      draftRev: () => this.rev,
+      ...(this.deps.inputDecorations === undefined ? {} : { inputDecorations: this.deps.inputDecorations }),
     })
     this.unregister = this.draftEditor.register()
     this.state = createSnapshotStore<InputState>(this.compose())
@@ -196,12 +212,26 @@ export class SessionInputShell implements SessionInput {
       }
       this.dispatchRun(({ type: 'draft-changed', draft: this.projection.clipboardText }))
     }
+    const selection = this.projection.selection
+    const selectionKey = selection === null ? '' : `${selection.start}:${selection.end}`
+    if (selectionKey !== this.lastSelectionKey) {
+      this.lastSelectionKey = selectionKey
+      if (this.selectionVisible()) this.publish()
+    }
     const caret = this.projection.caret
     if (caret !== null) {
       this.deps.inputTriggers?.()?.track(
         this.projection.detectText, caret, { tier: guardOf(this.core.state.phase) }, this.rev,
       )
     }
+  }
+
+  /**
+   * Selection rides InputState only while a decoration provider is mounted:
+   * without one the shell keeps its "no re-render per caret move" contract.
+   */
+  private selectionVisible(): boolean {
+    return (this.deps.inputDecorations?.()?.providers().length ?? 0) > 0
   }
 
   // ---- SessionInput face ----
@@ -351,6 +381,19 @@ export class SessionInputShell implements SessionInput {
    */
   arbitrate(key: ArbitrateKey, composing: boolean): ArbitrateOutcome {
     return this.deps.inputTriggers?.()?.arbitrate(key, composing) ?? 'pass'
+  }
+
+  /**
+   * Poll the plugin key chain for one composer gesture. Priority: the open
+   * trigger menu (keymap arbitration) and a business interaction awaiting the
+   * user both run first; a disposed shell never answers 'consumed'.
+   * @param gesture - key code and modifiers (never text).
+   * @returns the chain's verdict; 'pass' when nothing claims the key.
+   */
+  inputKey(gesture: InputKeyGesture): InputKeyVerdict {
+    if (this.disposed) return 'pass'
+    if (this.deps.pendingInteraction?.() === true) return 'pass'
+    return this.deps.inputKeys?.()?.press(gesture) ?? 'pass'
   }
 
   /**
@@ -846,6 +889,10 @@ export class SessionInputShell implements SessionInput {
       ...(core.claim !== undefined ? { claim: core.claim } : {}),
       occurrences: this.projection.occurrences,
       queue: this.deps.inbox?.getSnapshot()?.['next-turn'] ?? EMPTY_QUEUE,
+      selection: this.projection.selection === null
+        ? null
+        : { ...this.projection.selection, draftRev: this.rev },
+      caret: this.projection.caret,
     }
   }
 
