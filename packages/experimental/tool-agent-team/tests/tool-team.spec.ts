@@ -67,7 +67,7 @@ afterEach(async () => {
 async function setup(
   script: ConstructorParameters<typeof MockAdapter>[0],
   legacyControl = false,
-  modelSelection?: { enabled: boolean; allowedModels: readonly { provider: string; model: string }[] },
+  modelSelection?: { enabled: boolean; allowedModels: { provider: string; model: string }[] },
 ) {
   const ctx = new Context()
   contexts.add(ctx)
