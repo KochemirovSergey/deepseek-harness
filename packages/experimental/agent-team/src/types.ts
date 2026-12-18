@@ -1,8 +1,8 @@
 /** Public Agent Teams identities, durable records, and service request values. */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** Identifies the implicit team rooted at one top-level Session. */
@@ -44,6 +44,14 @@ export function TeamMessageId(id: string): TeamMessageId {
 /** Durable teammate lifecycle. */
 export type TeamMemberPhase = 'provisioning' | 'active' | 'failed'
 
+/** Client-safe LLM route chosen for one teammate; matches the host AgentOptions fields. */
+export interface TeamMemberLlmOptions {
+  readonly provider?: string
+  readonly model?: string
+  readonly reasoningEffort?: ReasoningEffortId
+  readonly maxTokens?: number
+}
+
 /** Whole durable value written on every teammate lifecycle change. */
 export interface TeamMemberSnapshot {
   readonly id: SessionId
@@ -51,7 +59,7 @@ export interface TeamMemberSnapshot {
   readonly description: string
   readonly provider: string
   /** Optional LLM route chosen for this member; absent means inherit the Lead route. */
-  readonly llm?: AgentOptions
+  readonly llm?: TeamMemberLlmOptions
   readonly context: 'fresh' | 'fork'
   readonly phase: TeamMemberPhase
   readonly error?: string
@@ -173,7 +181,7 @@ export interface SpawnTeammateRequest {
   readonly context: 'fresh' | 'fork'
   readonly provider: string
   /** Optional per-member LLM route; omitted members inherit the Lead route. */
-  readonly agentOptions?: AgentOptions
+  readonly agentOptions?: TeamMemberLlmOptions
   readonly signal: AbortSignal
 }
 

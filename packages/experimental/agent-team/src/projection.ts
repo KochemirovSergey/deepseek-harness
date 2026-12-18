@@ -1,13 +1,13 @@
 /** Team state projected incrementally from committed Session events, with a durable-only client view. */
 
 import { z } from 'zod'
-import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionEventMap, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type {
   TeamId,
+  TeamMemberLlmOptions,
   TeamMemberProjection,
   TeamMemberSnapshot,
   TeamMessageId,
@@ -70,7 +70,7 @@ const teamMemberLlmSchema = z.object({
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
   maxTokens: z.number().int().positive().optional(),
-}).strict() as unknown as z.ZodType<AgentOptions>
+}).strict() as unknown as z.ZodType<TeamMemberLlmOptions>
 
 const teamMemberSnapshotSchema = z.object({
   id: sessionIdSchema,
