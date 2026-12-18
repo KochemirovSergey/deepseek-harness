@@ -1,6 +1,7 @@
 /** Team state projected incrementally from committed Session events, with a durable-only client view. */
 
 import { z } from 'zod'
+import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionEventMap, SessionId } from '@deepseek-ai/dsh-session'
@@ -64,11 +65,19 @@ const contentBlockSchema: z.ZodType<ContentBlock> = z.lazy(() => z.union([
   }),
 ])) as z.ZodType<ContentBlock>
 
+const teamMemberLlmSchema = z.object({
+  provider: z.string().optional(),
+  model: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  maxTokens: z.number().int().positive().optional(),
+}).strict() as unknown as z.ZodType<AgentOptions>
+
 const teamMemberSnapshotSchema = z.object({
   id: sessionIdSchema,
   name: z.string(),
   description: z.string(),
   provider: z.string(),
+  llm: teamMemberLlmSchema.optional(),
   context: z.enum(['fresh', 'fork']),
   phase: z.enum(['provisioning', 'active', 'failed']),
   error: z.string().optional(),

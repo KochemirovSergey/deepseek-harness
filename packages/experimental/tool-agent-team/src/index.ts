@@ -2,7 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
 import type { TeamMemberView } from '@deepseek-ai/dsh-experimental-agent-team'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -35,6 +35,35 @@ The Team Lead and all teammates share the same working directory and filesystem.
 Prefer read/edit/write for file changes. If a file operation returns FS_STALE_VERSION, read the current file, rebase your intended change onto the new content, and retry. Bash, formatters, code generators, and scripts are not fully protected by the filesystem version guard; coordinate them explicitly and have the Lead review the final diff and run tests.
 
 Use the target returned by spawn_teammate or list_agents for send_message and interrupt_agent, or as owner when assigning or filtering shared tasks. send_message steers a running target at its nearest step boundary and starts or resumes an inactive target. inactive means no turn is executing; it does not describe task completion, success, failure, or waiting for other agents. provisioning means member creation is in progress; failed means member creation failed. A delivered peer item starts with its stable message id and sender name. A successful send is already durable even when its result says queued; do not resend it. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. Before wait_agent, use list_agents and make sure another required member is running or provisioning; use send_message first when the required member is inactive. wait_agent observes only changes after that call starts, never wakes a member, and returns noProgress immediately when no other member can produce a change. Re-list after wakeup or timeout. The Lead must wait for required teammates before giving the final answer.`
+
+interface AllowedRoute {
+  readonly provider: string
+  readonly model: string
+}
+
+interface ModelSelectionSettings {
+  current(): { readonly enabled: boolean; readonly allowedModels: readonly AllowedRoute[] }
+}
+
+interface LlmResolver {
+  resolveCallConfig(config: {
+    provider: string
+    model: string
+    reasoningEffort?: string
+  }, signal: AbortSignal): Promise<unknown>
+}
+
+function service<T>(ctx: Context, name: string): T | undefined {
+  const getter = (ctx as unknown as { get(name: string): unknown }).get
+  return getter.call(ctx, name) as T | undefined
+}
+
+function isAllowedRoute(ctx: Context, provider: string, model: string): boolean {
+  const settings = service<ModelSelectionSettings>(ctx, 'subagentModelSelection')
+  if (settings === undefined) return false
+  const current = settings.current()
+  return current.enabled && current.allowedModels.some(route => route.provider === provider && route.model === model)
+}
 
 const ACTIVE_WAIT_STATUSES: ReadonlySet<TeamMemberView['status']> = new Set(['running', 'provisioning'])
 const NO_ACTIVE_PEER_MESSAGE = 'No other Team member is running or provisioning. wait_agent cannot make progress or wake inactive teammates. Re-list with list_agents and team_task_list, then use send_message to wake each required inactive teammate before waiting again.'
@@ -174,7 +203,7 @@ function install(agent: Agent, ctx: Context, config: Required<Config>): () => vo
 
     register(scoped.tools.register(defineTool({
       name: 'spawn_teammate',
-      description: 'Create one named, durable teammate. Only the Team Lead may call this tool.',
+      description: 'Create one named, durable teammate. Only the Team Lead may call this tool. Optional provider/model select the teammate LLM route; only routes allowed for this Session are accepted.',
       parameters: {
         name: { type: 'string', required: true, description: 'Unique lower-kebab-case teammate name.' },
         description: { type: 'string', required: true, description: 'Short description of the delegated responsibility.' },
@@ -184,11 +213,65 @@ function install(agent: Agent, ctx: Context, config: Required<Config>): () => vo
           enum: ['fresh', 'fork'],
           description: 'fresh starts without Lead history; fork inherits completed Lead turns. Defaults to fresh.',
         },
+        provider: {
+          type: 'string',
+          description: 'Optional LLM provider for the teammate. Supply together with model; omit both to inherit the Lead route.',
+        },
+        model: {
+          type: 'string',
+          description: 'Optional LLM model id for the teammate. Supply together with provider.',
+        },
+        reasoning_effort: {
+          type: 'string',
+          description: 'Optional adapter-owned reasoning effort for the selected teammate LLM route.',
+        },
+        max_tokens: {
+          type: 'integer',
+          description: 'Optional maximum output tokens per teammate request.',
+        },
       },
       output: jsonOutput(SPAWN_VALUE_SCHEMA),
       async execute(args, exec) {
         const agent = callingAgent(exec.agent, 'spawn_teammate')
         const context = args.context ?? 'fresh'
+        const provider = args.provider
+        const model = args.model
+        if ((provider === undefined) !== (model === undefined)) {
+          throw new Error('teammate LLM provider and model must be supplied together')
+        }
+        if (provider !== undefined && model !== undefined) {
+          if (provider.length === 0 || model.length === 0) {
+            throw new Error('teammate LLM provider and model must be non-empty')
+          }
+          if (args.reasoning_effort !== undefined && args.reasoning_effort.length === 0) {
+            throw new Error('teammate LLM reasoning_effort must be non-empty')
+          }
+          if (args.max_tokens !== undefined && (!Number.isSafeInteger(args.max_tokens) || args.max_tokens <= 0)) {
+            throw new Error('teammate LLM max_tokens must be a positive integer')
+          }
+          if (!isAllowedRoute(ctx, provider, model)) {
+            throw new Error(`teammate LLM route "${provider}/${model}" is not allowed for this Session`)
+          }
+          const llm = service<LlmResolver>(ctx, 'llm')
+          if (llm === undefined) throw new Error('teammate LLM route cannot be resolved because the llm service is unavailable')
+          await llm.resolveCallConfig({
+            provider,
+            model,
+            ...args.reasoning_effort === undefined ? {} : { reasoningEffort: args.reasoning_effort },
+          }, exec.signal)
+        } else if (args.reasoning_effort !== undefined || args.max_tokens !== undefined) {
+          throw new Error('teammate LLM provider and model are required for reasoning_effort or max_tokens')
+        }
+        const agentOptions: AgentOptions | undefined = provider !== undefined && model !== undefined
+          ? {
+              provider,
+              model,
+              ...args.reasoning_effort === undefined
+                ? {}
+                : { reasoningEffort: args.reasoning_effort as NonNullable<AgentOptions['reasoningEffort']> },
+              ...args.max_tokens === undefined ? {} : { maxTokens: args.max_tokens },
+            }
+          : undefined
         const result = await ctx.agentTeams.spawnTeammate(agent, {
           name: args.name,
           description: args.description,
@@ -206,6 +289,7 @@ To message another teammate, use send_message({ target: "<teammate name>", messa
           ],
           context,
           provider: context === 'fork' ? config.forkProvider : config.freshProvider,
+          ...agentOptions === undefined ? {} : { agentOptions },
           signal: exec.signal,
         })
         return { member: modelMember(result.member) }

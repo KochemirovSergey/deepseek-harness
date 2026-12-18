@@ -1,6 +1,7 @@
 /** Public Agent Teams identities, durable records, and service request values. */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
+import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
@@ -49,6 +50,8 @@ export interface TeamMemberSnapshot {
   readonly name: string
   readonly description: string
   readonly provider: string
+  /** Optional LLM route chosen for this member; absent means inherit the Lead route. */
+  readonly llm?: AgentOptions
   readonly context: 'fresh' | 'fork'
   readonly phase: TeamMemberPhase
   readonly error?: string
@@ -169,6 +172,8 @@ export interface SpawnTeammateRequest {
   readonly prompt: ContentBlock[]
   readonly context: 'fresh' | 'fork'
   readonly provider: string
+  /** Optional per-member LLM route; omitted members inherit the Lead route. */
+  readonly agentOptions?: AgentOptions
   readonly signal: AbortSignal
 }
 

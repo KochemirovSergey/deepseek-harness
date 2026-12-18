@@ -139,7 +139,7 @@ export class TeamRoster {
     }]
     for (const member of state.members) {
       const live = this.ctx.agents.get(member.id)
-      const model = live?.options.model ?? root.options.model
+      const model = live?.options.model ?? member.llm?.model ?? root.options.model
       result.push({
         id: member.id,
         name: member.name,
@@ -262,6 +262,7 @@ export class TeamRoster {
       name,
       description,
       provider: requiredText(request.provider, 'provider', 200),
+      ...request.agentOptions === undefined ? {} : { llm: request.agentOptions },
       context: request.context,
       phase: 'provisioning',
     }
@@ -286,6 +287,7 @@ export class TeamRoster {
         request: {
           prompt: request.prompt,
           parent: root,
+          ...request.agentOptions === undefined ? {} : { agentOptions: request.agentOptions },
         },
         signal,
       })
@@ -436,6 +438,7 @@ export class TeamRoster {
   /** Build one runtime member row after successful creation. */
   private memberView(member: TeamMemberSnapshot & { readonly phase: 'active' }): TeamMemberView {
     const live = this.ctx.agents.get(member.id)
+    const model = live?.options.model ?? member.llm?.model
     return {
       id: member.id,
       name: member.name,
@@ -444,7 +447,7 @@ export class TeamRoster {
       description: member.description,
       provider: member.provider,
       context: member.context,
-      ...live?.options.model === undefined ? {} : { model: live.options.model },
+      ...model === undefined ? {} : { model },
       diagnostics: [],
     }
   }

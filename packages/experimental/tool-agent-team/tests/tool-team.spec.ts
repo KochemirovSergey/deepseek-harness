@@ -6,7 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -22,6 +22,7 @@ import { serialize } from '@deepseek-ai/dsh-llm-deepseek/src/serialize.ts'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import TeamService from '../../agent-team/src/index.ts'
+import SubagentModelSelectionConfig from '../../../subagent/tool-subagent/src/model-selection-settings.ts'
 import * as toolTeam from '../src/index.ts'
 
 function serializeRequest(request: GenerateOptions) {
@@ -63,7 +64,11 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-async function setup(script: ConstructorParameters<typeof MockAdapter>[0], legacyControl = false) {
+async function setup(
+  script: ConstructorParameters<typeof MockAdapter>[0],
+  legacyControl = false,
+  modelSelection?: { enabled: boolean; allowedModels: readonly { provider: string; model: string }[] },
+) {
   const ctx = new Context()
   contexts.add(ctx)
   await mountAgentLoopTestDependencies(ctx)
@@ -74,11 +79,17 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], legac
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(SubagentService)
   if (legacyControl) await ctx.plugin(ToolSubagentControl)
+  if (modelSelection !== undefined) await ctx.plugin(SubagentModelSelectionConfig, modelSelection)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
   await ctx.plugin(TeamService)
   const fiber = await ctx.plugin(toolTeam)
-  const adapter = new MockAdapter(script)
+  const adapter = new MockAdapter(script, {
+    efforts: [
+      { id: ReasoningEffortId('low'), name: 'low' },
+      { id: ReasoningEffortId('high'), name: 'high' },
+    ],
+  })
   ctx.llm.registerAdapter(['mock'], adapter)
   const lead = await ctx.agentLoop.create(SessionId('tool-team-lead'), { provider: 'mock', model: 'mock' })
   return { ctx, lead, fiber, adapter }
@@ -135,6 +146,70 @@ async function waitNoAgent(ctx: Context, id: SessionId): Promise<void> {
 }
 
 describe('dsh-tool-team', () => {
+  it('selects an allowed teammate LLM route and forwards its options', async () => {
+    const { ctx, lead } = await setup(['hang'], false, {
+      enabled: true,
+      allowedModels: [{ provider: 'mock', model: 'mock-fast' }],
+    })
+    const spawned = await execute(ctx, lead, 'spawn_teammate', {
+      name: 'expert',
+      description: 'high quality reviewer',
+      prompt: 'stay available',
+      provider: 'mock',
+      model: 'mock-fast',
+      reasoning_effort: 'high',
+      max_tokens: 4096,
+    })
+    expect(spawned.isError, text(spawned)).toBe(false)
+    const { member } = JSON.parse(text(spawned)) as { member: { target: string; model?: string } }
+    expect(member.model).toBe('mock-fast')
+    const childId = spawnedChildId(ctx, lead, spawned)
+    const child = await waitRunning(ctx, childId)
+    expect(child.options).toMatchObject({
+      provider: 'mock',
+      model: 'mock-fast',
+      reasoningEffort: 'high',
+      maxTokens: 4096,
+    })
+    const listed = JSON.parse(text(await execute(ctx, lead, 'list_agents', {}))) as Array<{ target: string; model?: string }>
+    expect(listed).toContainEqual(expect.objectContaining({ target: 'expert', model: 'mock-fast' }))
+    await execute(ctx, lead, 'interrupt_agent', { target: 'expert' })
+    await waitNoAgent(ctx, childId)
+    const stored = ctx.agentTeams.listMembers(lead).find(member => member.name === 'expert')
+    expect(stored?.model).toBe('mock-fast')
+  })
+
+  it('rejects a teammate LLM route outside the Session allowlist', async () => {
+    const { ctx, lead } = await setup(['hang'], false, {
+      enabled: true,
+      allowedModels: [{ provider: 'mock', model: 'mock-fast' }],
+    })
+    const denied = await execute(ctx, lead, 'spawn_teammate', {
+      name: 'expert',
+      description: 'high quality reviewer',
+      prompt: 'stay available',
+      provider: 'mock',
+      model: 'mock-other',
+    })
+    expect(denied.isError).toBe(true)
+    expect(text(denied)).toContain('not allowed')
+    expect(ctx.agentTeams.listMembers(lead).filter(member => member.role === 'teammate')).toEqual([])
+  })
+
+  it('rejects an explicit teammate LLM route without model selection settings', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const denied = await execute(ctx, lead, 'spawn_teammate', {
+      name: 'expert',
+      description: 'high quality reviewer',
+      prompt: 'stay available',
+      provider: 'mock',
+      model: 'mock-fast',
+    })
+    expect(denied.isError).toBe(true)
+    expect(text(denied)).toContain('not allowed')
+    expect(ctx.agentTeams.listMembers(lead).filter(member => member.role === 'teammate')).toEqual([])
+  })
+
   it.each(['running', 'inactive', 'provisioning', 'failed'] as const)(
     'projects %s members consistently in creation, listing, and schemas', async (status) => {
       const { ctx, lead } = await setup([])
